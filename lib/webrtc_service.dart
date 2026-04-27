@@ -29,12 +29,25 @@ class WebRTCService extends ChangeNotifier {
   bool _answerApplied = false;
   bool _offerApplied = false;
   RTCSessionDescription? _pendingOffer;
+  bool _isDisposed = false;
 
-  // ─── ICE / STUN config ────────────────────────────────────────────────────
+  // FIX: ICE candidate buffer — remote description set হওয়ার আগে আসা candidates এখানে রাখা হয়
+  final List<RTCIceCandidate> _iceCandidateBuffer = [];
+
+  // ─── ICE / STUN / TURN config ─────────────────────────────────────────────
   static const Map<String, dynamic> _iceConfig = {
     'iceServers': [
       {'urls': 'stun:stun.l.google.com:19302'},
       {'urls': 'stun:stun1.l.google.com:19302'},
+      {
+        'urls': [
+          'turn:openrelay.metered.ca:80',
+          'turn:openrelay.metered.ca:443',
+          'turn:openrelay.metered.ca:443?transport=tcp',
+        ],
+        'username': 'openrelayproject',
+        'credential': 'openrelayproject',
+      },
     ],
     'sdpSemantics': 'unified-plan',
   };
@@ -72,7 +85,6 @@ class WebRTCService extends ChangeNotifier {
   }
 
   Future<void> _createPeerConnection() async {
-    // Reset guards on every new peer connection
     _answerApplied = false;
     _offerApplied = false;
 
@@ -83,10 +95,12 @@ class WebRTCService extends ChangeNotifier {
     });
 
     _peerConnection!.onTrack = (RTCTrackEvent event) {
+      debugPrint(
+        '✅ onTrack fired — kind: ${event.track.kind}, streams: ${event.streams.length}',
+      );
       if (event.streams.isNotEmpty) {
         remoteRenderer.srcObject = event.streams[0];
-        remoteStreamNotifier.value =
-            event.streams[0]; // triggers ValueListenableBuilder
+        remoteStreamNotifier.value = event.streams[0];
         callState = CallState.connected;
         notifyListeners();
       }
@@ -94,12 +108,24 @@ class WebRTCService extends ChangeNotifier {
 
     _peerConnection!.onIceCandidate = (RTCIceCandidate candidate) {
       if (candidate.candidate != null) {
+        debugPrint('📤 Sending ICE: ${candidate.candidate}');
         signalingService.sendIceCandidate(candidate);
       }
     };
 
+    _peerConnection!.onIceGatheringState = (RTCIceGatheringState state) {
+      debugPrint('🔍 ICE gathering: $state');
+    };
+
     _peerConnection!.onIceConnectionState = (RTCIceConnectionState state) {
-      debugPrint('ICE state: $state');
+      debugPrint('🧊 ICE connection: $state');
+      if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
+          state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
+        if (callState != CallState.connected) {
+          callState = CallState.connected;
+          notifyListeners();
+        }
+      }
       if (state == RTCIceConnectionState.RTCIceConnectionStateDisconnected ||
           state == RTCIceConnectionState.RTCIceConnectionStateFailed) {
         callState = CallState.ended;
@@ -107,7 +133,19 @@ class WebRTCService extends ChangeNotifier {
       }
     };
 
-    // Drain buffered offer if it arrived before peer connection was ready
+    _peerConnection!.onConnectionState = (RTCPeerConnectionState state) {
+      debugPrint('🔗 Peer connection: $state');
+      if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        callState = CallState.connected;
+        notifyListeners();
+      }
+      if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
+          state == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
+        callState = CallState.ended;
+        notifyListeners();
+      }
+    };
+
     if (_pendingOffer != null) {
       debugPrint('Applying buffered offer...');
       final offer = _pendingOffer!;
@@ -117,88 +155,106 @@ class WebRTCService extends ChangeNotifier {
   }
 
   void _setupSignaling() {
-    signalingService.onRemoteIceCandidate = (candidate) {
-      _peerConnection?.addCandidate(candidate);
+    // FIX: ICE candidate buffer — remote description set না হলে buffer করো
+    signalingService.onRemoteIceCandidate = (candidate) async {
+      debugPrint('📥 Received ICE: ${candidate.candidate}');
+
+      final sigState = await _peerConnection?.signalingState;
+      final hasRemoteDesc =
+          sigState == RTCSignalingState.RTCSignalingStateHaveRemoteOffer ||
+          sigState == RTCSignalingState.RTCSignalingStateStable;
+
+      if (_peerConnection == null || !hasRemoteDesc) {
+        debugPrint('⏳ Buffering ICE candidate (no remote desc yet)');
+        _iceCandidateBuffer.add(candidate);
+      } else {
+        await _peerConnection!.addCandidate(candidate);
+      }
     };
 
-    // Caller side: receive answer
     signalingService.onRemoteAnswer = (answer) async {
       if (_answerApplied) {
         debugPrint('Ignoring duplicate answer');
         return;
       }
-
       final signalingState = await _peerConnection?.signalingState;
+      debugPrint('Signaling state on answer: $signalingState');
       if (signalingState != RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
-        debugPrint('Ignoring answer — wrong signaling state: $signalingState');
+        debugPrint('Ignoring answer — wrong state: $signalingState');
         return;
       }
-
       _answerApplied = true;
       await _peerConnection?.setRemoteDescription(answer);
-      callState = CallState.connected;
+      debugPrint('✅ Remote description (answer) set');
+      // FIX: buffer থেকে pending ICE candidates apply করো
+      await _flushIceCandidates();
+      callState = CallState.connecting;
       notifyListeners();
     };
 
-    // Callee side: receive offer
     signalingService.onRemoteOffer = (offer) async {
       if (_offerApplied) {
         debugPrint('Ignoring duplicate offer');
         return;
       }
-
-      // Buffer the offer if peer connection isn't ready yet
       if (_peerConnection == null) {
         debugPrint('Peer connection not ready — buffering offer');
         _pendingOffer = offer;
         return;
       }
-
       await _applyOffer(offer);
     };
 
     signalingService.listenForIceCandidates();
   }
 
-  // Extracted so it can be called from both _setupSignaling and _createPeerConnection
+  // FIX: buffer থেকে সব ICE candidates apply করার method
+  Future<void> _flushIceCandidates() async {
+    if (_iceCandidateBuffer.isEmpty) return;
+    debugPrint(
+      '🔄 Flushing ${_iceCandidateBuffer.length} buffered ICE candidates',
+    );
+    for (final candidate in _iceCandidateBuffer) {
+      await _peerConnection?.addCandidate(candidate);
+    }
+    _iceCandidateBuffer.clear();
+  }
+
   Future<void> _applyOffer(RTCSessionDescription offer) async {
     if (_offerApplied) return;
-
     final signalingState = await _peerConnection?.signalingState;
+    debugPrint('Signaling state before offer: $signalingState');
     if (signalingState != RTCSignalingState.RTCSignalingStateStable) {
-      debugPrint('Cannot apply offer — wrong signaling state: $signalingState');
+      debugPrint('Cannot apply offer — wrong state: $signalingState');
       return;
     }
-
     _offerApplied = true;
     await _peerConnection?.setRemoteDescription(offer);
+    debugPrint('✅ Remote description (offer) set');
     final answer = await _peerConnection!.createAnswer();
     await _peerConnection!.setLocalDescription(answer);
     await signalingService.sendAnswer(answer);
+    debugPrint('✅ Answer sent');
+    // FIX: offer apply হওয়ার পরে buffered ICE candidates flush করো
+    await _flushIceCandidates();
     callState = CallState.connecting;
     notifyListeners();
   }
 
   // ─── Call Flow ────────────────────────────────────────────────────────────
 
-  /// Call this on the CALLER side
   Future<void> createOffer() async {
     callState = CallState.connecting;
     notifyListeners();
 
-    // Register listener BEFORE sending offer to avoid race condition
     signalingService.listenForAnswer();
 
-    final offer = await _peerConnection!.createOffer({
-      'offerToReceiveAudio': true,
-      'offerToReceiveVideo': !isAudioOnly,
-    });
+    final offer = await _peerConnection!.createOffer();
     await _peerConnection!.setLocalDescription(offer);
     await signalingService.sendOffer(offer);
+    debugPrint('✅ Offer created and sent');
   }
 
-  /// Call this on the CALLEE side
-  /// Always call AFTER initialize() so peer connection exists
   void waitForOffer() {
     signalingService.listenForOffer();
   }
@@ -207,17 +263,13 @@ class WebRTCService extends ChangeNotifier {
 
   void toggleMute() {
     isMuted = !isMuted;
-    _localStream?.getAudioTracks().forEach((track) {
-      track.enabled = !isMuted;
-    });
+    _localStream?.getAudioTracks().forEach((t) => t.enabled = !isMuted);
     notifyListeners();
   }
 
   void toggleCamera() {
     isCameraOff = !isCameraOff;
-    _localStream?.getVideoTracks().forEach((track) {
-      track.enabled = !isCameraOff;
-    });
+    _localStream?.getVideoTracks().forEach((t) => t.enabled = !isCameraOff);
     notifyListeners();
   }
 
@@ -233,25 +285,40 @@ class WebRTCService extends ChangeNotifier {
   // ─── Teardown ─────────────────────────────────────────────────────────────
 
   Future<void> endCall() async {
+    if (_isDisposed) return;
+
     _pendingOffer = null;
     _answerApplied = false;
     _offerApplied = false;
+    _iceCandidateBuffer.clear();
+
     await _localStream?.dispose();
+    _localStream = null;
+
     await _peerConnection?.close();
     _peerConnection = null;
+
     localRenderer.srcObject = null;
     remoteRenderer.srcObject = null;
+    remoteStreamNotifier.value = null;
+
     callState = CallState.ended;
+
     await signalingService.leaveRoom();
     signalingService.dispose();
-    remoteStreamNotifier.value = null;
-    remoteStreamNotifier.dispose();
+
     notifyListeners();
   }
 
   @override
   Future<void> dispose() async {
+    if (_isDisposed) return;
+    _isDisposed = true;
+
     await endCall();
+
+    remoteStreamNotifier.dispose();
+
     localRenderer.dispose();
     remoteRenderer.dispose();
     super.dispose();

@@ -22,8 +22,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _requestPermissions() async {
-    final permissions = [Permission.camera, Permission.microphone];
-    await permissions.request();
+    await [Permission.camera, Permission.microphone].request();
   }
 
   Future<void> _joinCall() async {
@@ -56,8 +55,9 @@ class _HomeScreenState extends State<HomeScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // ── Logo / Title ──────────────────────────────────
               const SizedBox(height: 40),
+
+              // ── Logo ─────────────────────────────────────────
               Center(
                 child: Container(
                   width: 80,
@@ -71,7 +71,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     boxShadow: [
                       BoxShadow(
-                        color: const Color(0xFF6C63FF).withOpacity(0.4),
+                        // FIX: withOpacity → withValues
+                        color: const Color(0xFF6C63FF).withValues(alpha: 0.4),
                         blurRadius: 20,
                         spreadRadius: 4,
                       ),
@@ -103,7 +104,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               const SizedBox(height: 60),
 
-              // ── Room ID Input ─────────────────────────────────
+              // ── Room ID ───────────────────────────────────────
               const Text(
                 'Room ID',
                 style: TextStyle(color: Colors.white70, fontSize: 13),
@@ -154,7 +155,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               const SizedBox(height: 16),
 
-              // ── Call Mode Toggle ──────────────────────────────
+              // ── Call Mode ─────────────────────────────────────
               _SectionCard(
                 label: 'Call mode',
                 child: Row(
@@ -187,7 +188,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     borderRadius: BorderRadius.circular(16),
                     boxShadow: [
                       BoxShadow(
-                        color: const Color(0xFF6C63FF).withOpacity(0.4),
+                        // FIX: withOpacity → withValues
+                        color: const Color(0xFF6C63FF).withValues(alpha: 0.4),
                         blurRadius: 16,
                         offset: const Offset(0, 6),
                       ),

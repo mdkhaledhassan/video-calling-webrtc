@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 class CallControls extends StatelessWidget {
   final bool isMuted;
@@ -26,14 +27,12 @@ class CallControls extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 40, left: 24, right: 24),
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       decoration: BoxDecoration(
-        color: Colors.black.withOpacity(0.6),
+        // FIX: withOpacity → withValues
+        color: Colors.black.withValues(alpha: 0.6),
         borderRadius: BorderRadius.circular(30),
         border: Border.all(color: Colors.white12),
         boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.3),
-            blurRadius: 20,
-          ),
+          BoxShadow(color: Colors.black.withValues(alpha: 0.3), blurRadius: 20),
         ],
       ),
       child: Row(
@@ -47,7 +46,7 @@ class CallControls extends StatelessWidget {
             onTap: onToggleMute,
           ),
 
-          // Camera toggle (only for video calls)
+          // Camera toggle (video call only)
           if (!isAudioOnly)
             _ControlButton(
               icon: isCameraOff
@@ -58,10 +57,10 @@ class CallControls extends StatelessWidget {
               onTap: onToggleCamera,
             ),
 
-          // End call (prominent red)
+          // End call
           _EndCallButton(onTap: onEndCall),
 
-          // Switch camera (only for video)
+          // Switch camera (video call only)
           if (!isAudioOnly)
             _ControlButton(
               icon: Icons.flip_camera_ios_rounded,
@@ -70,15 +69,41 @@ class CallControls extends StatelessWidget {
               onTap: onSwitchCamera,
             ),
 
-          // Speaker placeholder (you can wire this up with audioSession package)
-          _ControlButton(
-            icon: Icons.volume_up_rounded,
-            label: 'Speaker',
-            active: true,
-            onTap: () {},
-          ),
+          // FIX: Speaker button এখন সত্যিকার কাজ করে
+          const _SpeakerButton(),
         ],
       ),
+    );
+  }
+}
+
+// FIX: Speaker button আলাদা StatefulWidget — নিজের state রাখতে পারে
+class _SpeakerButton extends StatefulWidget {
+  const _SpeakerButton();
+
+  @override
+  State<_SpeakerButton> createState() => _SpeakerButtonState();
+}
+
+class _SpeakerButtonState extends State<_SpeakerButton> {
+  bool _isSpeakerOn = true;
+
+  Future<void> _toggle() async {
+    try {
+      await Helper.setSpeakerphoneOn(!_isSpeakerOn);
+      setState(() => _isSpeakerOn = !_isSpeakerOn);
+    } catch (e) {
+      debugPrint('Speaker toggle error: $e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _ControlButton(
+      icon: _isSpeakerOn ? Icons.volume_up_rounded : Icons.volume_off_rounded,
+      label: _isSpeakerOn ? 'Speaker' : 'Earpiece',
+      active: _isSpeakerOn,
+      onTap: _toggle,
     );
   }
 }
@@ -108,19 +133,27 @@ class _ControlButton extends StatelessWidget {
             height: 52,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
+              // FIX: withOpacity → withValues
               color: active
-                  ? Colors.white.withOpacity(0.15)
-                  : Colors.red.withOpacity(0.3),
+                  ? Colors.white.withValues(alpha: 0.15)
+                  : Colors.red.withValues(alpha: 0.3),
               border: Border.all(
-                color: active ? Colors.white30 : Colors.red.withOpacity(0.5),
+                color: active
+                    ? Colors.white30
+                    : Colors.red.withValues(alpha: 0.5),
               ),
             ),
-            child: Icon(icon,
-                color: active ? Colors.white : Colors.redAccent, size: 24),
+            child: Icon(
+              icon,
+              color: active ? Colors.white : Colors.redAccent,
+              size: 24,
+            ),
           ),
           const SizedBox(height: 6),
-          Text(label,
-              style: const TextStyle(color: Colors.white70, fontSize: 11)),
+          Text(
+            label,
+            style: const TextStyle(color: Colors.white70, fontSize: 11),
+          ),
         ],
       ),
     );
@@ -150,18 +183,24 @@ class _EndCallButton extends StatelessWidget {
               ),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.red.withOpacity(0.5),
+                  // FIX: withOpacity → withValues
+                  color: Colors.red.withValues(alpha: 0.5),
                   blurRadius: 16,
                   spreadRadius: 2,
                 ),
               ],
             ),
-            child: const Icon(Icons.call_end_rounded,
-                color: Colors.white, size: 30),
+            child: const Icon(
+              Icons.call_end_rounded,
+              color: Colors.white,
+              size: 30,
+            ),
           ),
           const SizedBox(height: 6),
-          const Text('End',
-              style: TextStyle(color: Colors.white70, fontSize: 11)),
+          const Text(
+            'End',
+            style: TextStyle(color: Colors.white70, fontSize: 11),
+          ),
         ],
       ),
     );

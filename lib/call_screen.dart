@@ -28,6 +28,8 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
   String _statusText = 'Initializing...';
   bool _isInitialized = false;
 
+  bool _callInitStarted = false;
+
   @override
   void initState() {
     super.initState();
@@ -39,28 +41,36 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
   }
 
   Future<void> _initCall() async {
+    _callInitStarted = true;
+
     final userId = const Uuid().v4().substring(0, 8);
-
     final signaling = SignalingService(roomId: widget.roomId, userId: userId);
-
     _webrtcService = WebRTCService(signalingService: signaling);
-
     _webrtcService.addListener(_onServiceUpdate);
 
-    // Join signaling room
     await signaling.joinRoom();
 
-    // Listen for peer presence
+    if (!mounted) return;
+
     signaling.onPeerJoined = () {
+      if (!mounted) return;
       setState(() => _statusText = 'Peer joined! Connecting...');
     };
     signaling.onPeerLeft = () {
+      if (!mounted) return;
       setState(() => _statusText = 'Peer disconnected');
     };
     signaling.listenForPeers();
 
-    // Initialize media & peer connection
+    // FIX: Receiver হলে initialize এর আগেই listenForOffer শুরু করো
+    // এতে offer miss হওয়ার race condition দূর হয়
+    if (!widget.isCaller) {
+      _webrtcService.waitForOffer();
+    }
+
     await _webrtcService.initialize(audioOnly: widget.isAudioOnly);
+
+    if (!mounted) return;
 
     setState(() {
       _isInitialized = true;
@@ -71,11 +81,12 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
 
     if (widget.isCaller) {
       await _webrtcService.createOffer();
+
+      if (!mounted) return;
+
       setState(() => _statusText = 'Offer sent, waiting for answer...');
-    } else {
-      _webrtcService.waitForOffer();
-      setState(() => _statusText = 'Waiting for caller\'s offer...');
     }
+    // Receiver এর জন্য waitForOffer() উপরে আগেই call হয়ে গেছে
   }
 
   void _onServiceUpdate() {
@@ -105,8 +116,10 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
 
   @override
   void dispose() {
-    _webrtcService.removeListener(_onServiceUpdate);
-    _webrtcService.dispose();
+    if (_callInitStarted) {
+      _webrtcService.removeListener(_onServiceUpdate);
+      _webrtcService.dispose();
+    }
     _pulseController.dispose();
     super.dispose();
   }
@@ -122,7 +135,7 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
             ValueListenableBuilder<MediaStream?>(
               valueListenable: _webrtcService.remoteStreamNotifier,
               builder: (context, stream, _) {
-                if (!widget.isAudioOnly && stream != null) {
+                if (stream != null) {
                   return _RemoteVideoBackground(
                     renderer: _webrtcService.remoteRenderer,
                   );
@@ -173,8 +186,10 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
                                       _webrtcService.callState ==
                                           CallState.connected
                                       ? Colors.greenAccent
-                                      : Colors.white70.withOpacity(
-                                          0.5 + _pulseController.value * 0.5,
+                                      : Colors.white70.withValues(
+                                          alpha:
+                                              0.5 +
+                                              _pulseController.value * 0.5,
                                         ),
                                   fontSize: 12,
                                 ),
@@ -190,8 +205,8 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
                         ),
                         decoration: BoxDecoration(
                           color: widget.isAudioOnly
-                              ? Colors.purple.withOpacity(0.7)
-                              : Colors.blue.withOpacity(0.7),
+                              ? Colors.purple.withValues(alpha: 0.7)
+                              : Colors.blue.withValues(alpha: 0.7),
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Text(
@@ -206,7 +221,7 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
                   ),
                 ),
 
-                // ── Local Video pip ───────────────────────────
+                // ── Local Video PiP ───────────────────────────
                 if (!widget.isAudioOnly && _isInitialized)
                   Padding(
                     padding: const EdgeInsets.only(left: 16),
@@ -228,15 +243,9 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
                 isMuted: _webrtcService.isMuted,
                 isCameraOff: _webrtcService.isCameraOff,
                 isAudioOnly: widget.isAudioOnly,
-                onToggleMute: () {
-                  _webrtcService.toggleMute();
-                },
-                onToggleCamera: () {
-                  _webrtcService.toggleCamera();
-                },
-                onSwitchCamera: () {
-                  _webrtcService.switchCamera();
-                },
+                onToggleMute: _webrtcService.toggleMute,
+                onToggleCamera: _webrtcService.toggleCamera,
+                onSwitchCamera: _webrtcService.switchCamera,
                 onEndCall: _endCall,
               ),
             ),
@@ -246,7 +255,7 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
   }
 }
 
-// ── Remote video full-screen background ────────────────────────────────────
+// ── Remote video full-screen background ───────────────────────────────────
 
 class _RemoteVideoBackground extends StatelessWidget {
   final RTCVideoRenderer renderer;
@@ -264,7 +273,7 @@ class _RemoteVideoBackground extends StatelessWidget {
   }
 }
 
-// ── Audio-only background ───────────────────────────────────────────────────
+// ── Audio-only background ──────────────────────────────────────────────────
 
 class _AudioOnlyBackground extends StatelessWidget {
   final bool isConnected;
@@ -297,7 +306,7 @@ class _AudioOnlyBackground extends StatelessWidget {
               ),
               boxShadow: [
                 BoxShadow(
-                  color: const Color(0xFF6C63FF).withOpacity(0.5),
+                  color: const Color(0xFF6C63FF).withValues(alpha: 0.5),
                   blurRadius: 30 + pulseController.value * 20,
                   spreadRadius: 4,
                 ),

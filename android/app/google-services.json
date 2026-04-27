@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "793588914819",
+    "project_id": "test-f4083",
+    "storage_bucket": "test-f4083.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:793588914819:android:899f540a6af2f58090d9b6",
+        "android_client_info": {
+          "package_name": "com.example.webrtc_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyABI5Cbt3BwEsYzi9BjC2wVJZV-824rwZI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
